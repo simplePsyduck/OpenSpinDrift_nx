@@ -27,4 +27,8 @@ uint32_t controls_sources(int logical);
  * no game button uses that physical button. */
 int controls_logical(int physical);
 
+/* Whether the touch screen should reach the game. Off unless controls.ini has
+ * "touchscreen = on" (or true/yes/1). */
+int controls_touch_enabled(void);
+
 #endif

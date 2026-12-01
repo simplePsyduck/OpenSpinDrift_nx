@@ -88,6 +88,7 @@ dpdown = down
 dpleft = left
 dpright = right
 misc1 = capture
+touchscreen = off
 ```
 
 The left side is the **Xbox** button the game wants; the right side is the
@@ -108,6 +109,16 @@ longer appears on any line is ignored. ZL/ZR are analog triggers the game
 reads directly and are not remapped here. The file is read at launch;
 malformed lines are reported in `OpenSpinDrift_nx.log` and keep that button's
 built-in default. Keyboard bindings are not affected.
+
+The Switch touch screen is ignored by default, so a stray tap cannot drive the
+game's touch controls. Turn it on with:
+
+```ini
+touchscreen = on
+```
+
+`on`, `true`, `yes` and `1` enable it; `off`, `false`, `no` and `0` (the
+default, also written into a new file) keep it disabled.
 
 ## Build
 
@@ -130,6 +141,7 @@ produces `OpenSpinDrift_nx.nro` (title `OpenSpinDrift`, author
 
 ## Credits
 
+OpenSpinDrift is another fan project by [Mr. Matt](https://themrmatt.net/)
 The `.so` loader (`so_util`, `libc_shim`, `util`, `error`) derives from the
 open-source Switch loader lineage by Andy Nguyen, fgsfds and contributors,
 which builds on TheOfficialFloW's Vita/Switch work — MIT licensed (see
@@ -139,4 +151,4 @@ which builds on TheOfficialFloW's Vita/Switch work — MIT licensed (see
 
 This is a fan project and ships no game code and no game assets. Sonic 3D
 Blast are trademarks of SEGA and we hold no affiliation. Provide your own legally
-obtained game files. OpenSpinDrift is another fan project by [Mr. Matt](https://themrmatt.net/)
+obtained game files.

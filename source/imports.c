@@ -114,12 +114,27 @@ static Uint8 SDL_GameControllerGetButton_remap(SDL_GameController *gamecontrolle
   return 0;
 }
 
+/* controls.ini can keep the touch screen away from the game (off by default):
+ * drop the finger events SDL generates from the panel, and report no touch
+ * devices, so the game never thinks it can be tapped. */
+static SDL_TouchDeviceType SDL_GetTouchDeviceType_controls(SDL_TouchID touchID) {
+  if (!controls_touch_enabled())
+    return SDL_TOUCH_DEVICE_INVALID;
+  return SDL_GetTouchDeviceType(touchID);
+}
+
 static int SDL_PollEvent_remap(SDL_Event *event) {
   for (int i = 0; i < 32; i++) {
     if (!SDL_PollEvent(event))
       return 0;
     if (!event)
       return 1;
+
+    if (!controls_touch_enabled() &&
+        (event->type == SDL_FINGERDOWN ||
+         event->type == SDL_FINGERMOTION ||
+         event->type == SDL_FINGERUP))
+      continue;
 
     if (event->type != SDL_CONTROLLERBUTTONDOWN &&
         event->type != SDL_CONTROLLERBUTTONUP)
@@ -167,9 +182,9 @@ static const DynLibFunction dynlib_functions[] = {
   { "__cxa_atexit", (uintptr_t)&__cxa_atexit },
   { "__cxa_finalize", (uintptr_t)&ret0 },
   { "__stack_chk_fail", (uintptr_t)&__stack_chk_fail },
-  { "_Exit", (uintptr_t)&_Exit },
+  { "_Exit", (uintptr_t)&exit_fake },
   { "abort", (uintptr_t)&abort },
-  { "exit", (uintptr_t)&exit },
+  { "exit", (uintptr_t)&exit_fake },
 
   /* --- fortify (_chk) wrappers --- */
   { "__memcpy_chk", (uintptr_t)&__memcpy_chk_fake },
@@ -192,14 +207,14 @@ static const DynLibFunction dynlib_functions[] = {
   { "closedir", (uintptr_t)&closedir },
   { "dup2", (uintptr_t)&dup2 },
   { "fileno", (uintptr_t)&fileno },
-  { "fsync", (uintptr_t)&fsync },
+  { "fsync", (uintptr_t)&fsync_fake },
   { "getenv", (uintptr_t)&getenv },
   { "mkdir", (uintptr_t)&mkdir },
   { "open", (uintptr_t)&open },
   { "opendir", (uintptr_t)&opendir },
   { "readdir", (uintptr_t)&readdir_fake },
   { "remove", (uintptr_t)&remove },
-  { "rename", (uintptr_t)&rename },
+  { "rename", (uintptr_t)&rename_fake },
   { "rmdir", (uintptr_t)&rmdir },
   { "stat", (uintptr_t)&stat_fake },
 
@@ -307,7 +322,7 @@ static const DynLibFunction dynlib_functions[] = {
   { "SDL_GetPerformanceCounter", (uintptr_t)&SDL_GetPerformanceCounter },
   { "SDL_GetPerformanceFrequency", (uintptr_t)&SDL_GetPerformanceFrequency },
   { "SDL_GetTicks", (uintptr_t)&SDL_GetTicks },
-  { "SDL_GetTouchDeviceType", (uintptr_t)&SDL_GetTouchDeviceType },
+  { "SDL_GetTouchDeviceType", (uintptr_t)&SDL_GetTouchDeviceType_controls },
   { "SDL_GetWindowBordersSize", (uintptr_t)&SDL_GetWindowBordersSize },
   { "SDL_GetWindowDisplayIndex", (uintptr_t)&SDL_GetWindowDisplayIndex },
   { "SDL_GetWindowFlags", (uintptr_t)&SDL_GetWindowFlags },

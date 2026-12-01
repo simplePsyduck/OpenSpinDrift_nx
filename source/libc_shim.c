@@ -16,8 +16,22 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <switch.h>
 
 #include "libc_shim.h"
+#include "util.h"
+
+/* exit: libmain.so quits with platform_shutdown() (SDL audio/window/GL closed)
+ * and then exit(0) on its SDL_main thread. newlib's exit() must not run there:
+ * it would make libnx tear the process down on that thread, and __nx_exit()
+ * would switch to the main thread's stack while the main thread is using it.
+ * Flush what the game still has buffered, then unwind this thread out of
+ * exit() (nx_game_exit) and let main() hand the process back to the loader. */
+void exit_fake(int code) {
+  debugPrintf("[boot] the game called exit(%d)\n", code);
+  fflush(NULL); /* log.txt and any other stream the game left open */
+  nx_game_exit(code);
+}
 
 /* fortify (_chk): ignore the object-size argument */
 void *__memcpy_chk_fake(void *dst, const void *src, size_t n, size_t dstlen) {
@@ -43,6 +57,32 @@ int __vsprintf_chk_fake(char *s, int flag, size_t slen, const char *fmt, va_list
 }
 int __open_2_fake(const char *path, int flags) {
   return open(path, flags, 0);
+}
+
+/* fsync: libnx's devoptab has no fsync method, so newlib's fsync returns -1
+ * with ENOSYS. The game writes a save to "<name>.tmp", then fsyncs it, closes
+ * it and renames it into place, and file_write_end() throws the result away
+ * when fsync fails -- which is why no progress was ever kept. libnx's
+ * equivalent of a flush is fsdevCommitDevice(); report success after it. */
+int fsync_fake(int fd) {
+  (void)fd;
+  fsdevCommitDevice("sdmc");
+  return 0;
+}
+
+/* rename: the FS service refuses to rename onto an existing file, but the game
+ * renames "<save>.tmp" over the previous save, so drop the target first to get
+ * POSIX behaviour. A second save over an existing slot would otherwise fail. */
+int rename_fake(const char *from, const char *to) {
+  if (!from || !to)
+    return -1;
+
+  remove(to); /* no-op when there is nothing to replace */
+
+  int rc = rename(from, to);
+  if (rc == 0)
+    fsdevCommitDevice("sdmc"); /* so the new save survives a power cut */
+  return rc;
 }
 
 void sincos_fake(double x, double *s, double *c) { *s = sin(x); *c = cos(x); }

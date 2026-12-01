@@ -11,7 +11,13 @@ void crash_init(const char *base);
 /* Tells the exception handler where libmain.so was mapped. */
 void crash_set_module(const char *name, uintptr_t base);
 
-/* atexit() marker: logs when the game itself calls exit(). */
-void crash_exit_marker(void);
+/* Append a line to <base>/exit_trace.txt, flushed through the raw FS service,
+ * so the last shutdown step survives even if newlib or the game is wedged. */
+void crash_trace(const char *msg);
+void crash_trace_hex(const char *label, uint64_t value);
+
+/* Closes crash.log and exit_trace.txt: the loader reuses this process, so the
+ * file handles this NRO opened must not be left behind. */
+void crash_close(void);
 
 #endif

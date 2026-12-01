@@ -15,7 +15,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 TARGET      := OpenSpinDrift_nx
 APP_TITLE   := OpenSpinDrift
 APP_AUTHOR  := Mr. Matt & simplePsyduck
-APP_VERSION := 1.0
+APP_VERSION := 1.0.1
 APP_ICON    := $(TOPDIR)/icon.jpg
 BUILD    := build
 

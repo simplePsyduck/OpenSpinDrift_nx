@@ -8,10 +8,12 @@
  *   b = a, y       ; Switch A or Switch Y both press the game's Xbox B
  *   x = y
  *   y = x
+ *   touchscreen = on|off
  *
  * The left side is a game (Xbox) button, the right side is one or more
  * physical pad buttons. Unmentioned game buttons keep the built-in defaults
- * (A/B and X/Y swapped, everything else one-to-one).
+ * (A/B and X/Y swapped, everything else one-to-one). touchscreen takes
+ * on/off/true/false/yes/no/1/0 and is off unless asked for.
  */
 
 #include <ctype.h>
@@ -68,6 +70,8 @@ static const ButtonAlias s_aliases[] = {
 
 /* game button -> physical buttons that press it */
 static uint32_t s_sources[CONTROLS_BUTTON_MAX];
+/* whether the touch screen reaches the game; controls.ini can turn it on */
+static int s_touch_enabled = 0;
 /* physical button -> game button it is reported as, -1 if unused */
 static int s_logical[CONTROLS_BUTTON_MAX];
 
@@ -104,8 +108,14 @@ static const char s_default_file[] =
   "# Switch face buttons sit in the same position as the Xbox labels on screen.\n"
   "# ZL/ZR are analog triggers that the game reads directly and are not remapped\n"
   "# by this file.\n"
+  "#\n"
+  "# Touch screen taps are ignored by default. Set touchscreen to on to let the\n"
+  "# game see them (on/off/true/false/yes/no/1/0 all work):\n"
+  "#\n"
+  "#     touchscreen = on\n"
   "\n"
   "[controls]\n"
+  "touchscreen = off\n"
   "a = b\n"
   "b = a\n"
   "x = y\n"
@@ -157,6 +167,20 @@ static int parse_button(const char *s, size_t len) {
   return -1;
 }
 
+/* true/false, yes/no, on/off, 1/0; -1 when the text is none of those */
+static int parse_bool(const char *s) {
+  static const char *const yes[] = { "1", "true",  "yes", "on"  };
+  static const char *const no[]  = { "0", "false", "no",  "off" };
+
+  for (size_t i = 0; i < sizeof yes / sizeof yes[0]; i++)
+    if (strcasecmp(s, yes[i]) == 0)
+      return 1;
+  for (size_t i = 0; i < sizeof no / sizeof no[0]; i++)
+    if (strcasecmp(s, no[i]) == 0)
+      return 0;
+  return -1;
+}
+
 static char *trim(char *s) {
   while (*s && isspace((unsigned char)*s))
     s++;
@@ -193,6 +217,19 @@ static int load_file(const char *path) {
 
     char *lhs = trim(text);
     char *rhs = trim(sep + 1);
+
+    /* Not a button mapping: whether the touch screen is handed to the game. */
+    if (strcasecmp(lhs, "touchscreen") == 0) {
+      int on = parse_bool(rhs);
+      if (on < 0) {
+        debugPrintf("[controls] touchscreen: expected on/off, got \"%s\"\n", rhs);
+        continue;
+      }
+      s_touch_enabled = on;
+      applied++;
+      continue;
+    }
+
     int logical = parse_button(lhs, strlen(lhs));
     if (logical < 0) {
       debugPrintf("[controls] unknown game button \"%s\"\n", lhs);
@@ -266,6 +303,8 @@ void controls_init(const char *dir) {
     debugPrintf("[controls] %s: %d mapping(s)\n", path, applied);
   }
 
+  debugPrintf("[controls] touch screen %s\n", s_touch_enabled ? "on" : "off");
+
   /* Physical press -> the first game button that lists it. A physical button
    * that no game button lists is left unmapped (-1) and its events are
    * dropped. */
@@ -281,6 +320,10 @@ uint32_t controls_sources(int logical) {
   if (logical < 0 || logical >= CONTROLS_BUTTON_MAX)
     return 0;
   return s_sources[logical];
+}
+
+int controls_touch_enabled(void) {
+  return s_touch_enabled;
 }
 
 int controls_logical(int physical) {

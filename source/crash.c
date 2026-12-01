@@ -23,6 +23,11 @@ static FsFile s_file;
 static int    s_ok = 0;
 static s64    s_off = 0;
 
+/* shutdown trace, independent of newlib/stdio and of the game */
+static FsFile s_trace;
+static int    s_trace_ok = 0;
+static s64    s_trace_off = 0;
+
 static const char *s_mod_name = "libmain.so";
 static uintptr_t   s_mod_base = 0;
 static uintptr_t   s_mod_size = 0;
@@ -45,6 +50,50 @@ void crash_init(const char *base) {
     s_ok = 1;
     s_off = 0;
   }
+
+  /* <base>/exit_trace.txt: one line per shutdown step */
+  snprintf(path, sizeof(path), "%s/exit_trace.txt", p);
+  fsFsCreateFile(fs, path, 0, 0);
+  if (R_SUCCEEDED(fsFsOpenFile(fs, path, FsOpenMode_Write, &s_trace))) {
+    fsFileSetSize(&s_trace, 0);
+    s_trace_ok = 1;
+    s_trace_off = 0;
+  }
+}
+
+void crash_trace(const char *msg) {
+  size_t n = strlen(msg);
+  char line[160];
+
+  svcOutputDebugString(msg, n);
+
+  if (!s_trace_ok)
+    return;
+  if (n > sizeof line - 1)
+    n = sizeof line - 1;
+  memcpy(line, msg, n);
+  line[n++] = '\n';
+
+  fsFileSetSize(&s_trace, s_trace_off + (s64)n);
+  if (R_SUCCEEDED(fsFileWrite(&s_trace, s_trace_off, line, n, FsWriteOption_Flush)))
+    s_trace_off += (s64)n;
+}
+
+void crash_close(void) {
+  if (s_ok) {
+    fsFileClose(&s_file);
+    s_ok = 0;
+  }
+  if (s_trace_ok) {
+    fsFileClose(&s_trace);
+    s_trace_ok = 0;
+  }
+}
+
+void crash_trace_hex(const char *label, uint64_t value) {
+  char line[96];
+  snprintf(line, sizeof line, "%s%016llx", label, (unsigned long long)value);
+  crash_trace(line);
 }
 
 void crash_set_module(const char *name, uintptr_t base) {
@@ -155,8 +204,4 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
   svcBreak(BreakReason_Panic, 0, 0);
   for (;;)
     svcSleepThread(1000000000ULL);
-}
-
-void crash_exit_marker(void) {
-  debugPrintf("[boot] the game called exit()\n");
 }

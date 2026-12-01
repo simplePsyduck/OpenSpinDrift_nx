@@ -46,6 +46,11 @@ void userAppExit(void) {
   deinitNxLink();
 }
 
+void util_close_log(void) {
+  fflush(NULL); /* the engine's own log, if it left anything buffered */
+  userAppExit();
+}
+
 void util_open_log(const char *name) {
   if (!s_log)
     s_log = fopen(name, "w");
@@ -88,11 +93,9 @@ int ret0(void) { return 0; }
 
 int retm1(void) { return -1; }
 
-/* Skip libnx's SD unmount: the engine's threads may still be reading the card. */
-void __appExit(void) {
-  fsdevCommitDevice("sdmc");
-  timeExit();
-  hidExit();
-  appletExit();
-  smExit();
-}
+/* libnx's own __appExit() runs here (we do not override it): userAppExit(),
+ * fsdevUnmountAll(), fsExit(), timeExit(), hidExit(), appletExit(), smExit().
+ * That is the teardown every NRO performs before returning to the loader, and
+ * the loader reuses this process for the next NRO, so the sessions and handles
+ * this NRO opened have to be closed rather than left behind. main() has already
+ * waited for the game thread and closed our log by then. */

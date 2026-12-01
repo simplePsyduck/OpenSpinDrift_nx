@@ -11,6 +11,7 @@
 
 #define SDL_MAIN_HANDLED
 
+#include <setjmp.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,6 +97,33 @@ static int (*e_SDL_main)(int argc, char **argv) = NULL;
 
 static Thread s_game_thread;
 static volatile int s_game_running = 1;
+static int s_game_exit_code = 0;
+
+/* libmain.so quits from its own thread with platform_shutdown() + exit(0);
+ * exit_fake() (libc_shim.c) lands here. Unwind out of exit() so this thread
+ * returns from game_thread_fn() and ends normally: the loader unmaps this NRO
+ * as soon as main() returns to it, so a thread parked inside our code would
+ * wake up in unmapped memory a moment later and fault in the loader. */
+static jmp_buf s_game_exit_jmp;
+static volatile int s_game_exit_jmp_ready = 0;
+static u64 s_game_thread_id = 0;
+
+void NX_NORETURN nx_game_exit(int code) {
+  s_game_exit_code = code;
+  s_game_running = 0;
+
+  u64 self = 0;
+  if (s_game_exit_jmp_ready &&
+      R_SUCCEEDED(svcGetThreadId(&self, CUR_THREAD_HANDLE)) &&
+      self == s_game_thread_id)
+    longjmp(s_game_exit_jmp, 1);
+
+  /* exit() from one of the engine's other threads: park it and let main()
+   * run the shutdown (rare; the engine's own quit path is on its main thread). */
+  crash_trace("exit() from a non-game thread; parking it");
+  for (;;)
+    svcSleepThread(1000000000ULL);
+}
 
 static void game_thread_fn(void *arg) {
   (void)arg;
@@ -103,7 +131,15 @@ static void game_thread_fn(void *arg) {
 
   char arg0[] = "OpenSpinDrift_nx";
   char *argv[] = { arg0, NULL };
-  e_SDL_main(1, argv);
+
+  svcGetThreadId(&s_game_thread_id, CUR_THREAD_HANDLE);
+  if (setjmp(s_game_exit_jmp) == 0) {
+    s_game_exit_jmp_ready = 1;
+    e_SDL_main(1, argv);
+    debugPrintf("[boot] the game returned from SDL_main\n");
+  } else {
+    debugPrintf("[boot] the game thread unwound from exit(%d)\n", s_game_exit_code);
+  }
   s_game_running = 0;
 }
 
@@ -116,7 +152,6 @@ int main(int argc, char **argv) {
 
   util_open_log(LOG_NAME);
   crash_init(paths_base());
-  atexit(crash_exit_marker);
   debugPrintf("[boot] OpenSpinDrift_nx: data folder %s\n", paths_base());
 
   check_syscalls();
@@ -161,9 +196,51 @@ int main(int argc, char **argv) {
   while (appletMainLoop() && s_game_running)
     svcSleepThread(10 * 1000 * 1000);
 
-  debugPrintf("[boot] game exited (SDL_main returned)\n");
+  debugPrintf("[boot] shutting down from the main thread (game exit code %d)\n",
+              s_game_exit_code);
 
-  /* Exit through libnx: the engine's threads may still hold the SD card. */
+  /* The game thread must be gone before we hand the process back to the
+   * loader: it unmaps this NRO's code and heap right after __nx_exit(). */
+  if (s_game_exit_jmp_ready) {
+    Result rc = waitSingleHandle(s_game_thread.handle, 1000000000ULL);
+    if (R_SUCCEEDED(rc)) {
+      threadClose(&s_game_thread);
+      crash_trace("game thread ended");
+    } else {
+      crash_trace("game thread still running after 1s");
+    }
+  }
+
+  /* The engine's job worker (platform job thread) has no quit path: it parks in
+   * SDL_SemWait for the next job. Report what is still alive so a failed
+   * hand-off can be told apart from a leftover thread. */
+  {
+    u64 tids[32];
+    s32 num = 0;
+    Result rc = svcGetThreadList(&num, tids, 32, CUR_PROCESS_HANDLE);
+    if (R_SUCCEEDED(rc)) {
+      char line[64];
+      snprintf(line, sizeof line, "threads still in the process: %d", (int)num);
+      crash_trace(line);
+      for (s32 i = 0; i < num && i < 32; i++)
+        crash_trace_hex("  thread ", tids[i]);
+    } else {
+      crash_trace("thread list unavailable");
+    }
+  }
+
+  fsdevCommitDevice("sdmc");
+  crash_trace("sdmc committed");
+  crash_trace_hex("loader exit func 0x", (u64)envGetExitFuncPtr());
+  crash_trace("calling __libnx_exit");
+  crash_close();
+  util_close_log();
+
+  /* Hand the process back the way every NRO does. __libnx_exit() runs libnx's
+   * __appExit() -- userAppExit(), fsdevUnmountAll(), fsExit(), timeExit(),
+   * hidExit(), appletExit(), smExit() -- closing the sessions and handles this
+   * NRO opened, then __nx_exit() returns to the loader's trampoline, which
+   * unmaps us and starts the next NRO (hbmenu by default). */
   extern void NX_NORETURN __libnx_exit(int rc);
   __libnx_exit(0);
   return 0;

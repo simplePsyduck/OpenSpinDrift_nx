@@ -10,13 +10,23 @@
 #define __UTIL_H__
 
 #include <stdint.h>
+#include <switch.h>
 
 int debugPrintf(char *text, ...);
 
 /* Opens the wrapper's log file next to the .nro (call after chdir). */
 void util_open_log(const char *name);
 
+/* Flushes the engine's streams and closes the wrapper's log and nxlink socket;
+ * call before the process is handed back to the loader. */
+void util_close_log(void);
+
 void cpu_boost(int on);
+
+/* The game's exit() (see libc_shim.c) lands here: it unwinds the game thread
+ * out of exit() so the thread ends normally, and main() then runs libnx's
+ * shutdown. Never returns. */
+void NX_NORETURN nx_game_exit(int code);
 
 /* the engine reads its stack-protector canary from tpidr_el0 + 0x28 (bionic). */
 void tls_setup_guard(void);

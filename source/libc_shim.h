@@ -26,6 +26,14 @@ void sincosf_fake(float x, float *s, float *c);
 int stat_fake(const char *path, void *st);
 void *readdir_fake(void *dirp);
 
+/* exit: hand the shutdown to main.c instead of tearing libnx down on the
+ * engine's thread */
+void exit_fake(int code) __attribute__((noreturn));
+
+/* file system: libnx has no fsync, and its rename will not replace a file */
+int fsync_fake(int fd);
+int rename_fake(const char *from, const char *to);
+
 /* stdio over fake __sF (bionic's std streams) */
 extern uint8_t fake_sF[3][0x100];
 size_t fwrite_fake(const void *ptr, size_t size, size_t n, FILE *f);
