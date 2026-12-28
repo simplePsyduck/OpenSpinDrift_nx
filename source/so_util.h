@@ -58,10 +58,16 @@ int so_relocate(so_module *mod);
 int so_resolve(so_module *mod, DynLibFunction *funcs, int num_funcs, int taint_missing_imports);
 void so_execute_init_array(so_module *mod);
 uintptr_t so_find_addr(so_module *mod, const char *symbol);
+// returns 0 instead of aborting when the symbol is missing
+uintptr_t so_try_find_addr(so_module *mod, const char *symbol);
 uintptr_t so_find_addr_rx(so_module *mod, const char *symbol);
 // returns 0 instead of aborting when the symbol is missing
 uintptr_t so_try_find_addr_rx(so_module *mod, const char *symbol);
 DynLibFunction *so_find_import(DynLibFunction *funcs, int num_funcs, const char *name);
+// Point a PLT call for one of the module's own functions at dst instead.
+// Call after so_relocate()/so_resolve() and before so_finalize(). Returns 0 on
+// success, -1 when the module has no such PLT slot.
+int so_override_plt(so_module *mod, const char *symbol, uintptr_t dst);
 void so_finalize(so_module *mod);
 int so_unload(so_module *mod);
 

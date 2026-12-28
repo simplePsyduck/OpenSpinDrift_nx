@@ -57,7 +57,7 @@ void so_finalize(so_module *mod) {
   Result rc = 0;
 
   // map the entire thing as code memory
-  rc = svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)mod->load_virtbase, (u64)mod->load_base, mod->load_size);
+  rc = svcMapProcessCodeMemory(nx_own_process_handle(), (u64)mod->load_virtbase, (u64)mod->load_base, mod->load_size);
   if (R_FAILED(rc)) fatal_error("Error: svcMapProcessCodeMemory failed:\n%08x", rc);
 
   // the kernel never allows W -> X transitions on code memory, so the RX
@@ -92,7 +92,7 @@ void so_finalize(so_module *mod) {
         run_end++;
       const u64 addr = (u64)mod->load_virtbase + pg * 0x1000;
       const u64 size = (run_end - pg) * 0x1000;
-      rc = svcSetProcessMemoryPermission(envGetOwnProcessHandle(), addr, size, want_x ? Perm_Rx : Perm_Rw);
+      rc = svcSetProcessMemoryPermission(nx_own_process_handle(), addr, size, want_x ? Perm_Rx : Perm_Rw);
       if (R_FAILED(rc)) fatal_error("Error: could not map %u bytes of %s memory at %p:\n%08x", (u32)size, want_x ? "RX" : "RW", (void *)addr, rc);
       pg = run_end;
     }
@@ -410,13 +410,19 @@ void so_execute_init_array(so_module *mod) {
 }
 
 uintptr_t so_find_addr(so_module *mod, const char *symbol) {
+  const uintptr_t addr = so_try_find_addr(mod, symbol);
+  if (!addr)
+    fatal_error("Error: could not find symbol:\n%s\n", symbol);
+  return addr;
+}
+
+// returns 0 instead of aborting when the symbol is missing
+uintptr_t so_try_find_addr(so_module *mod, const char *symbol) {
   for (int i = 0; i < mod->num_syms; i++) {
     char *name = mod->dynstrtab + mod->syms[i].st_name;
     if (strcmp(name, symbol) == 0)
       return (uintptr_t)mod->load_base + mod->syms[i].st_value;
   }
-
-  fatal_error("Error: could not find symbol:\n%s\n", symbol);
   return 0;
 }
 
@@ -443,6 +449,29 @@ DynLibFunction *so_find_import(DynLibFunction *funcs, int num_funcs, const char 
   return NULL;
 }
 
+// Redirect a PLT entry that calls a function exported by the module itself
+// (its GOT slot is already filled in by so_relocate) to dst. Runs on the
+// writable load image before so_finalize() makes the code executable.
+int so_override_plt(so_module *mod, const char *symbol, uintptr_t dst) {
+  for (int i = 0; i < mod->elf_hdr->e_shnum; i++) {
+    char *sh_name = mod->shstrtab + mod->sec_hdr[i].sh_name;
+    if (strcmp(sh_name, ".rela.plt") != 0)
+      continue;
+    Elf64_Rela *rels = (Elf64_Rela *)((uintptr_t)mod->load_base + mod->sec_hdr[i].sh_addr);
+    const int count = (int)(mod->sec_hdr[i].sh_size / sizeof(Elf64_Rela));
+    for (int j = 0; j < count; j++) {
+      if (ELF64_R_TYPE(rels[j].r_info) != R_AARCH64_JUMP_SLOT)
+        continue;
+      Elf64_Sym *sym = &mod->syms[ELF64_R_SYM(rels[j].r_info)];
+      if (strcmp(mod->dynstrtab + sym->st_name, symbol) != 0)
+        continue;
+      *(uintptr_t *)((uintptr_t)mod->load_base + rels[j].r_offset) = dst;
+      return 0;
+    }
+  }
+  return -1;
+}
+
 int so_unload(so_module *mod) {
   if (mod->load_base == NULL)
     return -1;
@@ -459,10 +488,10 @@ int so_unload(so_module *mod) {
       continue;
     const u64 seg_start = ((u64)mod->load_virtbase + p->p_vaddr) & ~0xFFFull;
     const u64 seg_end = ALIGN_MEM((u64)mod->load_virtbase + p->p_vaddr + p->p_memsz, 0x1000);
-    svcSetProcessMemoryPermission(envGetOwnProcessHandle(), seg_start, seg_end - seg_start, Perm_Rw);
+    svcSetProcessMemoryPermission(nx_own_process_handle(), seg_start, seg_end - seg_start, Perm_Rw);
   }
   // unmap everything
-  svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)mod->load_virtbase, (u64)mod->load_base, mod->load_size);
+  svcUnmapProcessCodeMemory(nx_own_process_handle(), (u64)mod->load_virtbase, (u64)mod->load_base, mod->load_size);
 
   // release virtual address range
   virtmemLock();

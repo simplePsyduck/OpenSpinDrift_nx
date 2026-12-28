@@ -20,6 +20,8 @@
 
 #include "libc_shim.h"
 #include "util.h"
+#include "hitch.h"
+#include "config.h"
 
 /* exit: libmain.so quits with platform_shutdown() (SDL audio/window/GL closed)
  * and then exit(0) on its SDL_main thread. newlib's exit() must not run there:
@@ -66,7 +68,9 @@ int __open_2_fake(const char *path, int flags) {
  * equivalent of a flush is fsdevCommitDevice(); report success after it. */
 int fsync_fake(int fd) {
   (void)fd;
+  u64 t0 = hitch_now();
   fsdevCommitDevice("sdmc");
+  hitch_end("fsync (sdmc commit)", t0, HITCH_MIN_NS);
   return 0;
 }
 
@@ -77,11 +81,13 @@ int rename_fake(const char *from, const char *to) {
   if (!from || !to)
     return -1;
 
+  u64 t0 = hitch_now();
   remove(to); /* no-op when there is nothing to replace */
 
   int rc = rename(from, to);
   if (rc == 0)
     fsdevCommitDevice("sdmc"); /* so the new save survives a power cut */
+  hitch_end("rename (save)", t0, HITCH_MIN_NS);
   return rc;
 }
 
@@ -158,7 +164,10 @@ size_t fwrite_fake(const void *ptr, size_t size, size_t n, FILE *f) {
 
 size_t fread_fake(void *ptr, size_t size, size_t n, FILE *f) {
   if (!f || !ptr || is_fake_file(f)) return 0;
-  return fread(ptr, size, n, f);
+  u64 t0 = hitch_now();
+  size_t r = fread(ptr, size, n, f);
+  hitch_end("fread", t0, HITCH_MIN_NS);
+  return r;
 }
 
 int fputc_fake(int c, FILE *f) {
@@ -198,7 +207,9 @@ int fseek_fake(FILE *f, long off, int whence) {
  * disc image and fsdev round trips dominate otherwise. */
 FILE *fopen_fake(const char *path, const char *mode) {
   if (!path || !mode) return NULL;
+  u64 t0 = hitch_now();
   FILE *f = fopen(path, mode);
+  hitch_end("fopen", t0, HITCH_MIN_NS);
   if (f && strchr(mode, 'r'))
     setvbuf(f, NULL, _IOFBF, 64 * 1024);
   return f;

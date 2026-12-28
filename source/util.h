@@ -14,6 +14,16 @@
 
 int debugPrintf(char *text, ...);
 
+/* Same, but not flushed to the SD card per line (see QUIET_ENGINE_LOG). */
+int debugPrintfQuiet(char *text, ...);
+
+/* Flush the buffered log; called from the main thread's loop. */
+void util_flush_log(void);
+
+/* Pin a thread to one core if the process owns it (else the lowest core it
+ * owns). Never fails hard. */
+void nx_pin_thread(Handle thread, int core);
+
 /* Opens the wrapper's log file next to the .nro (call after chdir). */
 void util_open_log(const char *name);
 
@@ -33,6 +43,12 @@ void tls_setup_guard(void);
 
 int ret0(void);
 int retm1(void);
+
+/* Real handle to this process, for the process-memory syscalls. Prefers the
+ * handle passed by the NRO loader; if the loader did not pass one (Ryujinx),
+ * obtains it through an IPC session to self. Cached. INVALID_HANDLE on
+ * failure. */
+Handle nx_own_process_handle(void);
 
 static inline void* armGetTlsRw(void) {
   void* ret;

@@ -22,10 +22,18 @@ void fatal_error(const char *fmt, ...) {
 
   consoleInit(NULL);
 
-  va_list list;
+  va_list list, copy;
   va_start(list, fmt);
+  va_copy(copy, list);
   vprintf(fmt, list);
   va_end(list);
+
+  {
+    char msg[512];
+    vsnprintf(msg, sizeof msg, fmt, copy);
+    debugPrintf("[fatal] %s\n", msg);
+  }
+  va_end(copy);
 
   printf("\n\nPress A to exit.");
 

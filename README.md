@@ -55,10 +55,23 @@ The wrapper looks for `libmain.so` and `assets/` **in the same folder as the
   wrapper does not load it: the standard SDL2 API is provided by the Switch
   build of SDL2 (same ABI, native window/HID/audio backend). Leaving
   `libSDL2.so` in the folder is harmless; it is simply unused.
-* Face buttons use the Xbox layout the game expects by default (A/B and X/Y
-  swapped from their Switch labels). Any button can be remapped in
-  `controls.ini` next to the `.nro`; see Controls below.
+* The game's Options → INPUT page normally shows a KEYBOARD column next to
+  the GAMEPAD column, switched with Left/Right. The Switch has no keyboard, so
+  the wrapper removes the keyboard column, its header and its bindings: the
+  page shows only the gamepad bindings in one value column, and the change
+  button starts a gamepad capture directly. The game's controller button names
+  are changed to the Switch names: SELECT is MINUS, START is PLUS, LB is L,
+  RB is R, LT is ZL and RT is ZR. All controls can be changed in controls.ini
+* These `libmain.so` patches are matched to OpenSpinDrift v2026.12.20 and below
+  by a hash of the file. With any other build the game still runs,
+  but the INPUT page and the button names are left unchanged; the
+  `OpenSpinDrift_nx.log` line at boot names the build that was found.
 * Save data is written to `save/` next to the `.nro`.
+* The game's built-in Android update check (in releases from 2026.11.28 on)
+  is disabled in this wrapper. The wrapper skips it at launch, so there is no
+  check screen, download thread or JNI call. The `CHECK FOR UPDATES` option in
+  the game's settings is still listed but has no effect, because a Switch
+  homebrew cannot install an Android APK.
 * `OpenSpinDrift_nx.log` next to the `.nro` records the wrapper's boot steps.
 * If the wrapper itself hits a CPU fault, `crash.log` next to the `.nro` gets
   the faulting PC/LR with their offsets into `libmain.so`.
@@ -135,7 +148,7 @@ make
 ```
 
 produces `OpenSpinDrift_nx.nro` (title `OpenSpinDrift`, author
-`Mr. Matt & simplePsyduck`).
+`Mr. Matt & simplePsyduck`, version `1.0.4`).
 
 `make clean` removes the build output.
 

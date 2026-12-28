@@ -33,6 +33,8 @@
 #include "libc_shim.h"
 #include "paths.h"
 #include "controls.h"
+#include "hitch.h"
+#include "config.h"
 
 /* real libc/gcc symbols whose addresses we forward verbatim */
 extern uintptr_t __cxa_atexit;
@@ -45,7 +47,7 @@ static int __android_log_print(int prio, const char *tag, const char *fmt, ...) 
   va_start(list, fmt);
   vsnprintf(string, sizeof(string), fmt, list);
   va_end(list);
-  debugPrintf("%s: %s\n", tag ? tag : "android", string);
+  debugPrintfQuiet("%s: %s\n", tag ? tag : "android", string);
   return 0;
 }
 
@@ -53,7 +55,7 @@ static int __android_log_vprint(int prio, const char *tag, const char *fmt, va_l
   (void)prio;
   static char string[1024];
   vsnprintf(string, sizeof(string), fmt, list);
-  debugPrintf("%s: %s\n", tag ? tag : "android", string);
+  debugPrintfQuiet("%s: %s\n", tag ? tag : "android", string);
   return 0;
 }
 
@@ -71,6 +73,13 @@ static void *s_audio_userdata = NULL;
 static void SDLCALL nx_audio_callback(void *userdata, Uint8 *stream, int len) {
   (void)userdata;
   tls_setup_guard();
+#if PIN_THREADS
+  static int pinned = 0;
+  if (!pinned) {
+    pinned = 1;
+    nx_pin_thread(CUR_THREAD_HANDLE, AUDIO_THREAD_CORE);
+  }
+#endif
   if (s_audio_callback)
     s_audio_callback(s_audio_userdata, stream, len);
 }
@@ -159,6 +168,9 @@ static int SDLCALL nx_thread_entry(void *arg) {
   NxThreadStart ts = *(NxThreadStart *)arg;
   free(arg);
   tls_setup_guard();
+#if PIN_THREADS
+  nx_pin_thread(CUR_THREAD_HANDLE, JOB_THREAD_CORE);
+#endif
   return ts.fn(ts.data);
 }
 
@@ -174,6 +186,81 @@ static SDL_Thread *SDL_CreateThread_tls(SDL_ThreadFunction fn, const char *name,
   if (!thread)
     free(ts);
   return thread;
+}
+
+
+/* --- hitch profiling wrappers ----------------------------------------------
+ * Pass-throughs that time the calls most likely to stall the game thread. */
+
+static void nx_glCompileShader(GLuint shader) {
+  u64 t0 = hitch_now();
+  glCompileShader(shader);
+  hitch_end("glCompileShader", t0, HITCH_MIN_NS);
+}
+
+static void nx_glLinkProgram(GLuint program) {
+  u64 t0 = hitch_now();
+  glLinkProgram(program);
+  hitch_end("glLinkProgram", t0, HITCH_MIN_NS);
+}
+
+static void nx_glFinish(void) {
+#if SKIP_GLFINISH
+  return;
+#else
+  u64 t0 = hitch_now();
+  glFinish();
+  hitch_end("glFinish", t0, HITCH_MIN_NS);
+#endif
+}
+
+static void nx_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h,
+                            GLenum format, GLenum type, void *pixels) {
+  u64 t0 = hitch_now();
+  glReadPixels(x, y, w, h, format, type, pixels);
+  hitch_end("glReadPixels", t0, HITCH_MIN_NS);
+}
+
+static void nx_glTexImage2D(GLenum target, GLint level, GLint internalformat,
+                            GLsizei w, GLsizei h, GLint border, GLenum format,
+                            GLenum type, const void *pixels) {
+  u64 t0 = hitch_now();
+  glTexImage2D(target, level, internalformat, w, h, border, format, type, pixels);
+  hitch_end("glTexImage2D", t0, HITCH_MIN_NS);
+}
+
+static void nx_glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff,
+                               GLsizei w, GLsizei h, GLenum format, GLenum type,
+                               const void *pixels) {
+  u64 t0 = hitch_now();
+  glTexSubImage2D(target, level, xoff, yoff, w, h, format, type, pixels);
+  hitch_end("glTexSubImage2D", t0, HITCH_MIN_NS);
+}
+
+static int nx_SDL_GL_SetSwapInterval(int interval) {
+  debugPrintf("[gl] game asked for swap interval %d\n", interval);
+#if FORCE_SWAP_INTERVAL >= 0
+  interval = FORCE_SWAP_INTERVAL;
+  debugPrintf("[gl] overriding to %d\n", interval);
+#endif
+  return SDL_GL_SetSwapInterval(interval);
+}
+
+/* Frame pacing: logs the time between swaps when a frame ran long, and the
+ * time SwapWindow itself blocked (vsync wait / GPU backpressure). */
+static void nx_SDL_GL_SwapWindow(SDL_Window *window) {
+  static u64 last = 0;
+  u64 t0 = hitch_now();
+  SDL_GL_SwapWindow(window);
+  u64 t1 = hitch_now();
+
+  hitch_end("SDL_GL_SwapWindow (blocked)", t0, HITCH_MIN_NS * 3);
+  if (last) {
+    u64 ns = armTicksToNs(t1 - last);
+    if (ns >= FRAME_HITCH_NS)
+      hitch_note("FRAME (swap-to-swap)", ns);
+  }
+  last = t1;
 }
 
 static const DynLibFunction dynlib_functions[] = {
@@ -240,6 +327,7 @@ static const DynLibFunction dynlib_functions[] = {
   { "free", (uintptr_t)&free },
 
   /* --- mem/str --- */
+  { "memchr", (uintptr_t)&memchr },
   { "memcmp", (uintptr_t)&memcmp },
   { "memcpy", (uintptr_t)&memcpy },
   { "memmove", (uintptr_t)&memmove },
@@ -252,6 +340,7 @@ static const DynLibFunction dynlib_functions[] = {
   { "strrchr", (uintptr_t)&strrchr },
   { "strspn", (uintptr_t)&strspn },
   { "strstr", (uintptr_t)&strstr },
+  { "strtod", (uintptr_t)&strtod },   /* new in the 2026-12-13 libmain.so */
   { "strtol", (uintptr_t)&strtol },
   { "strtoul", (uintptr_t)&strtoul },
   { "atoi", (uintptr_t)&atoi },
@@ -284,6 +373,14 @@ static const DynLibFunction dynlib_functions[] = {
   { "SDL_AndroidGetExternalStoragePath", (uintptr_t)&nx_sdl_get_external_storage_path },
 
   /* --- SDL2 (Switch build) --- */
+  /* added for the updated libmain.so (were unresolved before) */
+  { "SDL_AtomicAdd", (uintptr_t)&SDL_AtomicAdd },
+  { "SDL_AtomicGet", (uintptr_t)&SDL_AtomicGet },
+  { "SDL_AtomicSet", (uintptr_t)&SDL_AtomicSet },
+  { "SDL_SetWindowBordered", (uintptr_t)&SDL_SetWindowBordered },
+  { "SDL_AndroidGetActivity", (uintptr_t)&ret0 },  /* no Java here: NULL */
+  { "SDL_AndroidGetJNIEnv", (uintptr_t)&ret0 },
+
   { "SDL_CloseAudioDevice", (uintptr_t)&SDL_CloseAudioDevice },
   { "SDL_CreateMutex", (uintptr_t)&SDL_CreateMutex },
   { "SDL_CreateSemaphore", (uintptr_t)&SDL_CreateSemaphore },
@@ -299,8 +396,8 @@ static const DynLibFunction dynlib_functions[] = {
   { "SDL_GL_GetProcAddress", (uintptr_t)&SDL_GL_GetProcAddress },
   { "SDL_GL_GetSwapInterval", (uintptr_t)&SDL_GL_GetSwapInterval },
   { "SDL_GL_SetAttribute", (uintptr_t)&SDL_GL_SetAttribute },
-  { "SDL_GL_SetSwapInterval", (uintptr_t)&SDL_GL_SetSwapInterval },
-  { "SDL_GL_SwapWindow", (uintptr_t)&SDL_GL_SwapWindow },
+  { "SDL_GL_SetSwapInterval", (uintptr_t)&nx_SDL_GL_SetSwapInterval },
+  { "SDL_GL_SwapWindow", (uintptr_t)&nx_SDL_GL_SwapWindow },
   { "SDL_GameControllerClose", (uintptr_t)&SDL_GameControllerClose },
   { "SDL_GameControllerGetAttached", (uintptr_t)&SDL_GameControllerGetAttached },
   { "SDL_GameControllerGetAxis", (uintptr_t)&SDL_GameControllerGetAxis },
@@ -313,17 +410,20 @@ static const DynLibFunction dynlib_functions[] = {
   { "SDL_GetCPUCount", (uintptr_t)&SDL_GetCPUCount },
   { "SDL_GetCurrentDisplayMode", (uintptr_t)&SDL_GetCurrentDisplayMode },
   { "SDL_GetDesktopDisplayMode", (uintptr_t)&SDL_GetDesktopDisplayMode },
+  { "SDL_GetDisplayMode", (uintptr_t)&SDL_GetDisplayMode },          /* new in the 2026-12-20 libmain.so */
   { "SDL_GetDisplayDPI", (uintptr_t)&SDL_GetDisplayDPI },
   { "SDL_GetDisplayUsableBounds", (uintptr_t)&SDL_GetDisplayUsableBounds },
   { "SDL_GetError", (uintptr_t)&SDL_GetError },
   { "SDL_GetKeyFromName", (uintptr_t)&SDL_GetKeyFromName },
   { "SDL_GetKeyName", (uintptr_t)&SDL_GetKeyName },
   { "SDL_GetMouseState", (uintptr_t)&SDL_GetMouseState },
+  { "SDL_GetNumDisplayModes", (uintptr_t)&SDL_GetNumDisplayModes },  /* new in the 2026-12-20 libmain.so */
   { "SDL_GetPerformanceCounter", (uintptr_t)&SDL_GetPerformanceCounter },
   { "SDL_GetPerformanceFrequency", (uintptr_t)&SDL_GetPerformanceFrequency },
   { "SDL_GetTicks", (uintptr_t)&SDL_GetTicks },
   { "SDL_GetTouchDeviceType", (uintptr_t)&SDL_GetTouchDeviceType_controls },
   { "SDL_GetWindowBordersSize", (uintptr_t)&SDL_GetWindowBordersSize },
+  { "SDL_GetWindowDisplayMode", (uintptr_t)&SDL_GetWindowDisplayMode },  /* new in the 2026-12-20 libmain.so */
   { "SDL_GetWindowDisplayIndex", (uintptr_t)&SDL_GetWindowDisplayIndex },
   { "SDL_GetWindowFlags", (uintptr_t)&SDL_GetWindowFlags },
   { "SDL_GetWindowPosition", (uintptr_t)&SDL_GetWindowPosition },
@@ -374,7 +474,7 @@ static const DynLibFunction dynlib_functions[] = {
   { "glCheckFramebufferStatus", (uintptr_t)&glCheckFramebufferStatus },
   { "glClear", (uintptr_t)&glClear },
   { "glClearColor", (uintptr_t)&glClearColor },
-  { "glCompileShader", (uintptr_t)&glCompileShader },
+  { "glCompileShader", (uintptr_t)&nx_glCompileShader },
   { "glCreateProgram", (uintptr_t)&glCreateProgram },
   { "glCreateShader", (uintptr_t)&glCreateShader },
   { "glDeleteProgram", (uintptr_t)&glDeleteProgram },
@@ -385,7 +485,7 @@ static const DynLibFunction dynlib_functions[] = {
   { "glDrawElements", (uintptr_t)&glDrawElements },
   { "glEnable", (uintptr_t)&glEnable },
   { "glEnableVertexAttribArray", (uintptr_t)&glEnableVertexAttribArray },
-  { "glFinish", (uintptr_t)&glFinish },
+  { "glFinish", (uintptr_t)&nx_glFinish },
   { "glFramebufferTexture2D", (uintptr_t)&glFramebufferTexture2D },
   { "glGenFramebuffers", (uintptr_t)&glGenFramebuffers },
   { "glGenTextures", (uintptr_t)&glGenTextures },
@@ -397,13 +497,13 @@ static const DynLibFunction dynlib_functions[] = {
   { "glGetShaderiv", (uintptr_t)&glGetShaderiv },
   { "glGetString", (uintptr_t)&glGetString },
   { "glGetUniformLocation", (uintptr_t)&glGetUniformLocation },
-  { "glLinkProgram", (uintptr_t)&glLinkProgram },
+  { "glLinkProgram", (uintptr_t)&nx_glLinkProgram },
   { "glPixelStorei", (uintptr_t)&glPixelStorei },
-  { "glReadPixels", (uintptr_t)&glReadPixels },
+  { "glReadPixels", (uintptr_t)&nx_glReadPixels },
   { "glShaderSource", (uintptr_t)&glShaderSource },
-  { "glTexImage2D", (uintptr_t)&glTexImage2D },
+  { "glTexImage2D", (uintptr_t)&nx_glTexImage2D },
   { "glTexParameteri", (uintptr_t)&glTexParameteri },
-  { "glTexSubImage2D", (uintptr_t)&glTexSubImage2D },
+  { "glTexSubImage2D", (uintptr_t)&nx_glTexSubImage2D },
   { "glUniform1f", (uintptr_t)&glUniform1f },
   { "glUniform1i", (uintptr_t)&glUniform1i },
   { "glUniform2f", (uintptr_t)&glUniform2f },
